@@ -74,6 +74,10 @@ pub enum Command {
     #[command(visible_alias = "w")]
     Watch(WatchCommand),
 
+    /// Create a new note file
+    #[command(visible_alias = "n")]
+    New(NewCommand),
+
     /// Runs a TFP-compatible formula preview server over stdin and stdout.
     TfpServer(TfpServerCommand),
 
@@ -111,6 +115,13 @@ pub struct WatchCommand {
     /// Arguments for the live-reload HTTP server.
     #[clap(flatten)]
     pub server: ServerArgs,
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct NewCommand {
+    /// Arguments for compilation.
+    #[clap(flatten)]
+    pub args: CompileArgs,
 }
 
 /// Arguments for the live-reload HTTP server.
