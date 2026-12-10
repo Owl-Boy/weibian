@@ -182,9 +182,9 @@ fn generate_file_content(title: &EcoString, ident: &EcoString) -> EcoString {
 #show: template(
   title:      [{title}],
   identifier: \"{ident}\",
+  // date: datetime(year: 2026, month: 01, day: 17),
+  // lang: \"en\",
   // taxon: none,
-  // lang: en,
-  // date: datetime(year: 2026, month: 01, day: 17, hour: 00, minute: 18, second: 23),
   // toc: true,
   // hide-numbering: false,
   // enable-toc: true,
