@@ -134,7 +134,7 @@ pub struct NewArgs {
     pub title: String,
 
     /// Unique Identifier
-    #[clap(long, short, default_value_t = ("".to_string()))]
+    #[clap(long, short, default_value_t = ("").to_string())]
     pub identifier: String,
 }
 
