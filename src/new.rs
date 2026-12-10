@@ -177,8 +177,7 @@ fn generate_file_name(title: &EcoString, ident: &EcoString) -> EcoString {
 
 fn generate_file_content(title: &EcoString, ident: &EcoString) -> EcoString {
     EcoString::from(format!(
-        "
-#import \"/_template/template.typ\": template, tr, ln, ct, inline-tree
+        "#import \"/_template/template.typ\": template, tr, ln, ct, inline-tree
 #show: template(
   title:      [{title}],
   identifier: \"{ident}\",
