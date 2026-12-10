@@ -119,9 +119,23 @@ pub struct WatchCommand {
 
 #[derive(Debug, Clone, Parser)]
 pub struct NewCommand {
+    /// New file name and identifier
+    #[clap(flatten)]
+    pub info: NewArgs,
+
     /// Arguments for compilation.
     #[clap(flatten)]
     pub args: CompileArgs,
+}
+
+#[derive(Debug, Default, Clone, Parser)]
+pub struct NewArgs {
+    /// Title of the new note
+    pub title: String,
+
+    /// Unique Identifier
+    #[clap(long, short, default_value_t = ("".to_string()))]
+    pub identifier: String,
 }
 
 /// Arguments for the live-reload HTTP server.

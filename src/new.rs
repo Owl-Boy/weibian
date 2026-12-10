@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
 
 use crate::args::NewCommand;
@@ -8,13 +9,15 @@ use crate::config::{BuildConfig, WeibianConfig};
 use crate::error::StrResult;
 
 use ecow::EcoString;
-use typst::syntax::{SyntaxNode, ast, parse};
-use typst_syntax::ast::{Args, AstNode, Expr, FuncCall, Ident, Named, ShowRule, Str};
+use typst::syntax::{SyntaxNode, parse};
+use typst_syntax::ast::{Args, FuncCall, Ident, Named, ShowRule, Str};
 
 #[derive(Debug)]
 struct NewConfig {
     files: Vec<TypstSource>,
     input_dir: PathBuf,
+    title: EcoString,
+    identifier: Option<EcoString>,
 }
 
 fn make_new_config(command: &NewCommand, config: &WeibianConfig) -> StrResult<NewConfig> {
@@ -35,9 +38,19 @@ fn make_new_config(command: &NewCommand, config: &WeibianConfig) -> StrResult<Ne
         .map_err(|_| EcoString::from("could not convert path_buf to string"))
         .map(|str| PathBuf::from(str + "/"))?; // Adds the / to the end of the input directory
 
+    let title = EcoString::from(&command.info.title);
+    let identifier = &command.info.identifier;
+    let identifier = if identifier == "" {
+        None
+    } else {
+        Some(identifier)
+    };
+
     Ok(NewConfig {
         files: files,
         input_dir,
+        title,
+        identifier: identifier.cloned().map(|x| EcoString::from(x)),
     })
 }
 
@@ -47,10 +60,10 @@ fn attach(str: EcoString, ch: char) -> EcoString {
     str1
 }
 
-fn new_ident(taken: Vec<EcoString>) -> StrResult<EcoString> {
+fn genereate_identifiers() -> HashSet<EcoString> {
     let identifier_chars: _ = ('0'..='9').chain('A'..='Z');
 
-    let identifiers: HashSet<EcoString> = identifier_chars
+    identifier_chars
         .clone()
         .map(|ch| EcoString::from(ch))
         .flat_map(|strn| {
@@ -68,14 +81,25 @@ fn new_ident(taken: Vec<EcoString>) -> StrResult<EcoString> {
                 .clone()
                 .map(move |ch| attach(strn.clone(), ch))
         })
-        .collect();
+        .collect()
+}
+
+fn new_ident(taken: Vec<EcoString>) -> StrResult<EcoString> {
+    let identifiers = genereate_identifiers();
     let taken = HashSet::from_iter(taken.iter().cloned());
 
     let mut diff = identifiers.difference(&taken);
 
-    diff.next()
-        .cloned()
-        .ok_or(EcoString::from("All default identifiers are used up"))
+    // is idents - taken empty?
+    // if yes, then no new identifier can be found
+    // if no, then give the new identifier
+    diff.next().cloned().ok_or(EcoString::from(
+        "All default identifiers are used up, manually enter an identifier",
+    ))
+}
+
+fn ident_available(taken: Vec<EcoString>, suggested: &EcoString) -> bool {
+    !taken.contains(suggested)
 }
 
 pub fn get_identifiers(contents: SyntaxNode) -> Vec<EcoString> {
@@ -112,18 +136,17 @@ pub fn get_identifiers(contents: SyntaxNode) -> Vec<EcoString> {
         .filter(|child| child.is::<Str>())
         .map(|strng| strng.leaf_text())
         // remove stupid quotes
-        .map(|strng| strng.strip_circumfix("\"", "\""))
-        .flatten() // Remove Option wrapping
+        .flat_map(|strng| strng.strip_circumfix("\"", "\""))
         .map(|s| EcoString::from(s))
         .collect()
 }
 
-fn idents_in_use(ncfg: NewConfig) -> StrResult<Vec<EcoString>> {
+fn idents_in_use(ncfg: &NewConfig) -> StrResult<Vec<EcoString>> {
     let files = ncfg.files.iter().map(|file| {
         let mut long_file = PathBuf::from(ncfg.input_dir.clone());
         long_file.push(file.root_relative.clone());
         long_file
-    });
+    }); // Generate list of files
 
     let mut contents = vec![];
     for file in files {
@@ -131,26 +154,113 @@ fn idents_in_use(ncfg: NewConfig) -> StrResult<Vec<EcoString>> {
             fs::read_to_string(file).map_err(|_| EcoString::from("Could not read the file"))?;
         let content: SyntaxNode = parse(&content);
         contents.push(content);
-    }
+    } // get their contents
 
     let identifiers: Vec<EcoString> = contents
         .iter()
-        .map(|content| get_identifiers(content.clone()))
-        .flatten()
+        .flat_map(|content| get_identifiers(content.clone()))
         .collect();
-    Ok(identifiers)
+    Ok(identifiers) // extract used identifiers
+}
+
+fn generate_slug(title: &EcoString) -> EcoString {
+    title.replace(" ", "-")
+}
+
+fn generate_file_name(title: &EcoString, ident: &EcoString) -> EcoString {
+    EcoString::from("@@")
+        + ident.clone()
+        + EcoString::from("--")
+        + generate_slug(title)
+        + EcoString::from(".typ")
+}
+
+fn generate_file_content(title: &EcoString, ident: &EcoString) -> EcoString {
+    EcoString::from(format!(
+        "
+#import \"/_template/template.typ\": template, tr, ln, ct, inline-tree
+#show: template(
+  title:      [{title}],
+  identifier: \"{ident}\",
+  // taxon: none,
+  // lang: en,
+  // date: datetime(year: 2026, month: 01, day: 17, hour: 00, minute: 18, second: 23),
+  // toc: true,
+  // hide-numbering: false,
+  // enable-toc: true,
+  // show-metadata: true, 
+  // authors: [],
+  // tags: (),
+  // ...other args
+)
+    "
+    ))
+}
+
+fn generate_file(file_name: &EcoString, contents: &EcoString, config: &NewConfig) -> StrResult<()> {
+    let mut file_path = config.input_dir.clone();
+    file_path.push(file_name.to_string());
+    let mut file = File::create(file_path).map_err(|_| EcoString::from("Could not create file"))?;
+    file.write(contents.as_bytes())
+        .map_err(|_| EcoString::from("Could not write to file"))?;
+    Ok(())
+}
+
+fn rewrite_index(file_name: &EcoString, config: &NewConfig) -> StrResult<()> {
+    let mut files: Vec<_> = config
+        .files
+        .iter()
+        .cloned()
+        .map(|x| x.root_relative)
+        .collect();
+    files.push(file_name.to_string());
+    let mut contents = EcoString::from("");
+    files.iter().for_each(|file_name| {
+        contents.push_str("#import \"./");
+        contents.push_str(file_name);
+        contents.push_str(".typ\"\n");
+    });
+    contents.push_str("\n#asset(\"css/weibian.css\", read(\"./public/css/weibian.css\"))");
+
+    let mut index_file_path = config.input_dir.clone();
+    index_file_path.push("index.typ");
+
+    let mut index_file = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(index_file_path)
+        .map_err(|_| EcoString::from("Could not open index file"))?;
+
+    index_file.write(contents.as_bytes())
+        .map_err(|_| EcoString::from("Could not write to index file"))?;
+
+    Ok(())
 }
 
 pub fn new(command: &NewCommand, config: &WeibianConfig) -> StrResult<()> {
-    let _ncfg = make_new_config(command, config)?;
-
-    println!("{_ncfg:?}\n");
-
-    let idents = idents_in_use(_ncfg)?;
-    println!("{idents:?}\n");
-
-    let new_idnet = new_ident(idents)?;
-    println!("{new_idnet:?}");
-
-    Ok(())
+    let ncfg = make_new_config(command, config)?;
+    let used_idents = idents_in_use(&ncfg)?;
+    match ncfg.identifier.clone() {
+        None => {
+            let ident = new_ident(used_idents)?;
+            let title = ncfg.title.clone();
+            let file_name = generate_file_name(&title, &ident);
+            let contents = generate_file_content(&title, &ident);
+            generate_file(&file_name, &contents, &ncfg)?;
+            rewrite_index(&file_name, &ncfg)?;
+            Ok(())
+        }
+        Some(ident) => {
+            if ident_available(used_idents, &ident) {
+                let title = ncfg.title.clone();
+                let file_name = generate_file_name(&title, &ident);
+                let contents = generate_file_content(&title, &ident);
+                generate_file(&file_name, &contents, &ncfg)?;
+                rewrite_index(&file_name, &ncfg)?;
+                Ok(())
+            } else {
+                Err(EcoString::from("Identifier already in use"))
+            }
+        }
+    }
 }
